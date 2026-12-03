@@ -1,0 +1,5 @@
+"0","# Find candidate blocks according to two mile food desert status "
+"0",""
+"0","new_candidate_blocks <- merged_census_and_block %>% "
+"0","  filter(two_mile_food_desert == TRUE)"
+"0",""

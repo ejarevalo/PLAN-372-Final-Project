@@ -1,0 +1,4 @@
+"0","train <- bind_cols(train, as.data.frame(train_scores))"
+"0","test  <- bind_cols(test,  as.data.frame(test_scores))"
+"0",""
+"0","round(head(train[c(affect[1:3], component_names)]), 2)"

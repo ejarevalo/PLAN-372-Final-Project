@@ -1,0 +1,5 @@
+"0","saveRDS(list(train = train, test = test,"
+"0","             set_A = set_A, set_B = set_B,"
+"0","             affect = affect, component_names = component_names,"
+"0","             pca = pca, rotation = rotation, flip = flip, n_keep = n_keep),"
+"0","        ""walkthrough_part2.rds"")"

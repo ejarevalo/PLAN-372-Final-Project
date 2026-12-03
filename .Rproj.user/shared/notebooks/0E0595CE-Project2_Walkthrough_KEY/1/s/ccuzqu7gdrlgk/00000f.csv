@@ -1,0 +1,8 @@
+"0","dat <- read.csv(""https://zackfisher.github.io/PSYC559/data/speed_dating.csv"")"
+"0",""
+"0","dim(dat)"
+"1","[1]"
+"1"," 8378"
+"1","   62"
+"1","
+"

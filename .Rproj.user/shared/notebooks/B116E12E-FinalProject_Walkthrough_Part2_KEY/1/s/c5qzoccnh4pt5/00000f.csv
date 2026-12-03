@@ -1,0 +1,16 @@
+"0","# scores on the three components, training and test, from the training fit"
+"0","train_scores3 <- component_scores(pca, train_block, 3, rotation3$rotmat, flip3)"
+"0","test_scores3  <- component_scores(pca, test_block,  3, rotation3$rotmat, flip3)"
+"0",""
+"0","colnames(train_scores3) <- colnames(test_scores3) <- c(""pleasant3"", ""distress3"", ""tired3"")"
+"0",""
+"0","# the third score by type of day, and its relationship with the target"
+"0","train %>%"
+"0","  mutate(tired3 = train_scores3[, ""tired3""]) %>%"
+"0","  group_by(day_type) %>%"
+"0","  summarise(n = n(), tired3 = round(mean(tired3), 2)) %>%"
+"0","  as.data.frame()"
+"1","[1m[33mError[39m in `n()`:[22m
+[38;5;253m[33m![38;5;253m Must only be used inside data-masking verbs like `mutate()`, `filter()`, and `group_by()`.[39m
+[90mRun `]8;;x-r-run:rlang::last_trace()rlang::last_trace()]8;;` to see where the error occurred.[39m
+"

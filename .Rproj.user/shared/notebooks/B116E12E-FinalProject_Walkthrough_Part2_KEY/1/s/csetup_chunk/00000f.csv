@@ -1,0 +1,8 @@
+"0","# error = TRUE lets the file knit even if a chunk still has a problem,"
+"0","# so you always have something to look at. Fix what you can first."
+"0","knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, error = TRUE)"
+"0",""
+"0","# Numbers quoted in the text come from the code through fill(). Until the"
+"0","# object a sentence refers to exists, the number prints as ___ instead of"
+"0","# stopping the knit."
+"0","fill <- function(x) tryCatch(x, error = function(e) ""___"")"

@@ -1,0 +1,6 @@
+"0","ctrl <- trainControl("
+"0","  method          = ""cv"","
+"0","  number          = 5,           # k"
+"0","  classProbs      = TRUE,        # keep the predicted probabilities"
+"0","  summaryFunction = mnLogLoss    # score them with log loss"
+"0",")"

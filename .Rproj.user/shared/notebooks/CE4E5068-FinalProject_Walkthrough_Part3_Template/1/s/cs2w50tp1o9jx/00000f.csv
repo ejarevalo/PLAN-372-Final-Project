@@ -1,0 +1,6 @@
+"0","# the coefficients at the chosen lambda, largest first; a dot is a"
+"0","# coefficient the lasso set to exactly zero"
+"0","coefs <- coef(fit_final$finalModel, s = fit_final$bestTune$lambda)"
+"0",""
+"0","data.frame(predictor = rownames(coefs), coefficient = round(as.numeric(coefs), 3)) %>%"
+"0","  arrange(desc(abs(coefficient)))"

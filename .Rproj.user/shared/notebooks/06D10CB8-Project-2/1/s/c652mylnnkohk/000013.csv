@@ -1,0 +1,7 @@
+"0","# Filter unnecessary predictors and row-wise delete where predictor is missing"
+"0","cleaned <- observations %>% "
+"0","  select(!c('counter','counter_all','time_since_start','day','beep')) %>% "
+"0","  filter(!is.na(meaning))"
+"0",""
+"0","# Visualize missingness in cleaned data set"
+"0","vis_miss(cleaned)"

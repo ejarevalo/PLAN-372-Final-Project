@@ -1,0 +1,7 @@
+"0","ab <- data.frame("
+"0","  fold   = rownames(rmse_folds),"
+"0","  glmnet = rmse_folds$glmnet_A - rmse_folds$glmnet_B,"
+"0","  forest = rmse_folds$forest_A - rmse_folds$forest_B"
+"0",")"
+"0",""
+"0","round(ab[, -1], 3)"

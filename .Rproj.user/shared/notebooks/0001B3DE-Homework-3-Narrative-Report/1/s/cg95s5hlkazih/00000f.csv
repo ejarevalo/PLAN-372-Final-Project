@@ -1,0 +1,8 @@
+"0","# Creating columns in data set related to population density and zero vehicle household density"
+"0",""
+"0","merged_census_and_block <- merged_census_and_block %>% "
+"0","  mutate(population_density = total_population/CENSUS_AREA) %>% "
+"0","  mutate(no_vehicle_density = zero_vehicle_households/total_households)"
+"0",""
+"0","candidate_blocks <- merged_census_and_block %>% "
+"0","  filter(one_mile_food_desert == TRUE)"

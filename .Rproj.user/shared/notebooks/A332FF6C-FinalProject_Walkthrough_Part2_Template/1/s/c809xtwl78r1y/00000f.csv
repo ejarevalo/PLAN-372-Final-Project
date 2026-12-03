@@ -1,0 +1,4 @@
+"0","library(dplyr)       # data manipulation and the pipe"
+"0","library(tidyr)       # pivot_longer()"
+"0","library(ggplot2)     # plots"
+"0","library(recipes)     # bake(), to rebuild the standardized blocks"

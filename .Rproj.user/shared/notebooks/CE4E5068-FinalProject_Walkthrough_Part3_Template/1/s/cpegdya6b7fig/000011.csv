@@ -1,0 +1,2 @@
+"0","# cross validated RMSE against lambda, one line per alpha, for set A"
+"0","ggplot(fit_glmnet_B) + scale_x_log10() + theme_minimal()"

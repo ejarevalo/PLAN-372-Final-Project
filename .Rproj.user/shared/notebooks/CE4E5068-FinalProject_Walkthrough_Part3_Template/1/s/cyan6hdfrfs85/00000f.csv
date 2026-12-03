@@ -1,0 +1,6 @@
+"0","ggplot(data.frame(predicted = pred_final, observed = test$study_satisfied),"
+"0","       aes(predicted, observed)) +"
+"0","  geom_jitter(height = 0.15, alpha = 0.4) +"
+"0","  geom_abline(intercept = 0, slope = 1, linetype = ""dashed"") +"
+"0","  theme_minimal() +"
+"0","  labs(x = ""Predicted satisfaction"", y = ""Observed satisfaction (1 to 7)"")"

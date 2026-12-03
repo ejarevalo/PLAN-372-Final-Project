@@ -1,0 +1,6 @@
+"0","blueprint_tree <- recipe(decision ~ ., data = train_df) %>%"
+"0","  step_impute_median(all_numeric_predictors()) %>%"
+"0","  step_impute_mode(all_nominal_predictors()) %>%"
+"0","  step_zv(all_predictors())"
+"0",""
+"0","blueprint_tree"

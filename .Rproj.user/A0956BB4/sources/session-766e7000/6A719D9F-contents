@@ -1,0 +1,520 @@
+---
+title: "Final Project Document"
+format: html
+editor: visual
+---
+
+```{r, message = FALSE, warning = FALSE}
+# Import Libraries 
+
+library(naniar)  
+library(dplyr)   
+library(ggplot2)  
+library(rsample)  
+library(recipes) 
+library(caret)   
+library(rpart)   
+library(rattle)   
+library(ranger) 
+library(gbm)  
+library(sf)
+library(ggspatial)
+library(tidyverse)
+library(tigris)
+library(leaflet)
+library(tinytex)
+library(tidycensus)
+library(spatialsample)
+library(rmapshaper)
+```
+
+```{r}
+# Load in Data
+trees <- read_sf('/Users/eliarevalo/PLAN 372/Final Project/Data/nc_tes.shp')
+trees <- st_transform(trees, crs = 32119)
+
+filtered <- trees %>% 
+  filter(str_detect(place, 'Cary|Durham|Raleigh'))
+
+variables <- load_variables(year = 2024, dataset = 'acs5')
+
+census <- get_acs(geography = 'block group',
+                  variables = c(total_pop_acs5 = 'B01003_001',
+                                white_pop_acs5 = 'B02001_002',
+                                black_pop_acs5 = 'B02001_003',
+                                native_pop_acs5 = 'B02001_004',
+                                asian_pop_acs5 = 'B02001_005',
+                                hispanic_pop_acs5 ='B03002_012'),
+                  state = 'NC',
+                  year = 2024,
+                  output = 'wide'
+                  )
+
+joined <- filtered %>% 
+  left_join(census %>% 
+              select(GEOID, total_pop_acs5E, white_pop_acs5E, black_pop_acs5E, asian_pop_acs5E, native_pop_acs5E, hispanic_pop_acs5E), by = 'GEOID')
+
+joined <- joined %>% 
+  mutate(white_prop = white_pop_acs5E/total_pop_acs5E,
+         black_prop = black_pop_acs5E/total_pop_acs5E,
+         asian_prop = asian_pop_acs5E/total_pop_acs5E,
+         native_prop = native_pop_acs5E/total_pop_acs5E,
+         hispanic_prop = hispanic_pop_acs5E/total_pop_acs5E)
+
+# County polygons from tigris
+counties <- counties(state = 'NC',
+                     cb = TRUE)
+counties <- st_transform(counties, crs = 32119)
+```
+
+```{r, message = FALSE}
+# Filter counties to containing Raleigh, Durham, Cary, Chapel Hill
+filtered_counties <- counties %>% 
+  filter(str_detect(NAMELSAD, 'Wake County|Durham County'))
+
+# Make simple map
+ggplot() +
+  geom_sf(data = filtered, aes(fill = treecanopy)) +
+  scale_fill_gradient(low = 'white', high = 'darkgreen') +
+  geom_sf(data = filtered_counties, fill = NA) +
+  labs(fill = "Tree Canopy Percentage")
+  theme_minimal() 
+```
+
+```{r}
+# Visualize missing data 
+vis_miss(joined) +
+  theme(plot.margin = margin(t = 30, r = 40), axis.text.x = element_text(size = 5))
+```
+
+```{r}
+cleaned <- joined %>% 
+  select(!c('GEOID','place','county','state','state_abbr','ua_name','ua_pop','congressio','cbg_pop','acs_pop','biome','cnpysource','tc_goal','priority_i','pctpoc','pctpocnorm','pctpovnorm','unemplnorm','depratnorm','lingnorm','temp_norm','tes','tesctyscor','rank','rankgrpsz','_bld1200','_veg1200','_bld1500','_veg1500','_bld1800','_veg1800','_tot1200','_tot1500','_tot1800','holc_grade','white_pop_acs5E','black_pop_acs5E','asian_pop_acs5E','hispanic_pop_acs5E','native_pop_acs5E'))
+
+# Impute No for missing values in ej_disadvantage column
+cleaned$ej_disadva[is.na(cleaned$ej_disadva)] <- 'No'
+  
+# Visualize data missingness 
+vis_miss(cleaned) +
+  theme(plot.margin = margin(t = 30, r = 40), axis.text.x = element_text(size = 5))
+```
+
+```{r}
+set.seed(372)
+
+# Splitting data into training and testing
+split <- initial_split(cleaned,
+                       strata = 'health_nor',
+                       prop = 0.6)
+# Training and Testing data sets 
+train_df <- training(split)
+test_df <- testing(split)
+
+# Number of observations in each set
+c(train = nrow(train_df), test = nrow(test_df))
+
+```
+
+```{r, message = FALSE}
+# Create blueprint for modeling 
+
+blueprint_tree <- recipe(health_nor ~ ., data = train_df) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+
+blueprint_tree
+```
+
+```{r}
+baked_tree <- bake(prep(blueprint_tree), new_data = NULL)
+
+p <- ncol(baked_tree) - 1
+
+c(predictors = p, missing_left = sum(is.na(baked_tree)))
+```
+
+```{r}
+set.seed(372)
+
+# Create cross-validation folds 
+ctrl <- trainControl(
+  method = "cv",
+  number = 10
+  )
+```
+
+```{r}
+set.seed(372)
+
+fit_null <- train(
+  blueprint_tree,
+  data = train_df,
+  method = "null",
+  metric = 'RMSE',
+  trControl = cluster_folds
+)
+
+fit_null$results
+```
+
+```{r}
+set.seed(372)
+
+grid = expand.grid(cp = seq(0.00005, 0.01, by = 0.0005))
+
+fit_tree <- train(
+  blueprint_tree,
+  data = train_df,
+  method = "rpart",
+  trControl = ctrl,
+  tuneGrid = grid
+)
+
+fit_tree$bestTune
+```
+
+```{r}
+ggplot(fit_tree) + theme_minimal(base_size = 13)
+```
+
+```{r}
+fancyRpartPlot(fit_tree$finalModel, sub = "")
+```
+
+```{r}
+# Extract nodes from the regression tree model
+nodes <- as.numeric(rownames(fit_tree$finalModel$frame))
+
+# Display top three decision splits
+top3 <- snip.rpart(fit_tree$finalModel, toss = intersect(4:7, nodes))
+
+fancyRpartPlot(top3, sub = "")
+```
+
+```{r}
+# Determine number of variables to iterate over at each node of the decision tree
+
+c(p = p - 1, sqrt_p = round(sqrt(p)), p_over_3 = round(p / 3), p_over_2 = round(p / 2))
+```
+
+```{r}
+# Fit random forest model
+set.seed(372)
+
+fit_rf_reg <- train(
+  blueprint_tree,
+  data = train_df,
+  method = "ranger",
+  trControl = ctrl,
+  tuneGrid = expand.grid(mtry = c(2, 4, 6, 9, 17),
+                           splitrule = "variance",
+                           min.node.size = c(5, 10)),
+  num.trees  = 500,
+  importance = "impurity"
+)
+
+fit_rf_reg$bestTune
+```
+
+```{r}
+ggplot(fit_rf_reg) + theme_minimal(base_size = 13)
+```
+
+```{r}
+# Fit gradient boosted regression tree
+
+gbm_grid <- expand.grid(
+  n.trees = seq(50, 1000, by = 50),
+  interaction.depth = c(1,3,5),
+  shrinkage = c(0.01, 0.1),
+  n.minobsinnode = 10
+)
+
+c(grid_rows = nrow(gbm_grid),
+  fits = nrow(unique(gbm_grid[, c("interaction.depth", "shrinkage")])) * 5)
+
+set.seed(372)
+
+fit_gbm <- train(
+  blueprint_tree,
+  data = train_df,
+  method = "gbm",
+  trControl = ctrl,
+  tuneGrid = gbm_grid,
+  verbose = FALSE
+)
+
+fit_gbm$bestTune
+```
+
+```{r}
+ggplot(fit_gbm) + theme_minimal(base_size = 12)
+```
+
+```{r}
+# Extract and group results for each model 
+
+results <- resamples(list(
+  null = fit_null,
+  tree = fit_tree,
+  forest  = fit_rf_reg,
+  boosting = fit_gbm
+))
+summary(results)$statistics$Rsquared %>% 
+  round(3) 
+
+summary(results)$statistics$RMSE %>%
+  round(3)
+
+summary(results)$statistics$MAE %>% 
+  round(3)
+```
+
+```{r}
+round(postResample(pred = predict(fit_rf_reg, newdata = test_df), obs = test_df$health_nor), 3)
+```
+
+```{r}
+imp_final <- varImp(fit_rf_reg)
+
+ggplot(imp_final, top = 15) + theme_minimal(base_size = 13)
+```
+
+what if we train on the entire state of North Carolina?
+
+```{r}
+# Follow same data cleaning steps as other data set
+north_carolina_cleaned <- trees %>% 
+  left_join(census %>%
+              select(GEOID, total_pop_acs5E, white_pop_acs5E, black_pop_acs5E, asian_pop_acs5E, native_pop_acs5E, hispanic_pop_acs5E), by = 'GEOID') %>% 
+  mutate(white_prop = white_pop_acs5E/total_pop_acs5E,
+         black_prop = black_pop_acs5E/total_pop_acs5E,
+         asian_prop = asian_pop_acs5E/total_pop_acs5E,
+         native_prop = native_pop_acs5E/total_pop_acs5E,
+         hispanic_prop = hispanic_pop_acs5E/total_pop_acs5E) %>% 
+  select(!c('GEOID','place','state','state_abbr','ua_name','ua_pop','congressio','cbg_pop','acs_pop','biome','cnpysource','tc_goal','priority_i','pctpoc','pctpocnorm','pctpovnorm','unemplnorm','depratnorm','lingnorm','temp_norm','tes','tesctyscor','rank','rankgrpsz','_bld1200','_veg1200','_bld1500','_veg1500','_bld1800','_veg1800','_tot1200','_tot1500','_tot1800','holc_grade','white_pop_acs5E','black_pop_acs5E','asian_pop_acs5E','hispanic_pop_acs5E','native_pop_acs5E'))
+
+# Change NA in EPA disadvantaged column to 'No'
+north_carolina_cleaned$ej_disadva[is.na(north_carolina_cleaned$ej_disadva)] <- 'No'
+
+# Change projection 
+north_carolina_cleaned <- st_transform(north_carolina_cleaned, crs = 32119)
+
+# Simplify multipolygon shape to optimize spatial cluster folds
+simplified <- ms_simplify(north_carolina_cleaned,
+                          keep = 0.05,
+                          keep_shapes = TRUE)
+```
+
+```{r}
+vis_miss(north_carolina_cleaned) +
+  theme(plot.margin = margin(t = 30, r = 40), axis.text.x = element_text(size = 5))
+```
+
+```{r}
+set.seed(372)
+# Create spatial clusters to address potential data leakage from spatial autocorrelation 
+folds <- spatial_leave_location_out_cv(simplified,
+                                       group = 'county',
+                                       v = 10)
+
+# Extract row indices
+#idx_in = lapply(folds$splits, function(sp) sp$in_id)
+
+#idx_out <- lapply(folds$splits, function(sp) setdiff(seq_len(nrow(sp$data)), sp$in_id))
+
+# Convert folds for caret 
+simple_folds <- rsample2caret(folds)
+# Control
+ctrl <- trainControl(
+  method = 'cv',
+  index = simple_folds$index,
+  indexOut = simple_folds$indexOut,
+  savePredictions = "final"
+)
+# Create data set with dropped geometry for modeling
+
+simple_north_carolina_cleaned <- st_drop_geometry(north_carolina_cleaned)
+
+set.seed(372)
+# Initial split
+nc_split <- initial_split(simple_north_carolina_cleaned,
+                          prop = 0.7)
+
+# Training and testing data sets 
+train_nc <- training(nc_split)
+test_nc <- testing(nc_split)
+
+# Number of observations in each set
+c(train = nrow(train_nc), test = nrow(test_nc))
+
+```
+
+```{r}
+autoplot(folds) +
+  labs(title = 'Spatial Cluster Folds with Counties') +
+  geom_sf(data = counties, fill = NA)
+  theme_minimal()
+```
+
+```{r, message = FALSE}
+# Create blueprint for modeling 
+nc_blueprint_tree <- recipe(health_nor ~ ., data = train_nc) %>%
+  update_role(county, new_role = "id") %>% 
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+
+nc_blueprint_tree
+```
+
+```{r}
+nc_baked_tree <- bake(prep(nc_blueprint_tree), new_data = NULL)
+
+nc_p <- ncol(nc_baked_tree) - 1
+
+c(nc_predictors = nc_p, nc_missing_left = sum(is.na(nc_baked_tree)))
+```
+
+```{r}
+set.seed(372)
+
+nc_fit_null <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "null",
+  metric = 'RMSE',
+  trControl = ctrl
+)
+
+nc_fit_null$results
+```
+
+```{r}
+set.seed(372)
+
+grid = expand.grid(cp = seq(0.00005, 0.01, by = 0.0005))
+
+set.seed(372)
+nc_fit_tree <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "rpart",
+  trControl = ctrl,
+  tuneGrid = grid
+)
+
+nc_fit_tree$bestTune
+```
+
+```{r}
+ggplot(nc_fit_tree) + theme_minimal(base_size = 13)
+```
+
+```{r}
+fancyRpartPlot(nc_fit_tree$finalModel, sub = "")
+```
+
+```{r}
+# node numbers: 1 is the root, 2 and 3 are its children, 4 to 7 the next level
+nc_nodes <- as.numeric(rownames(nc_fit_tree$finalModel$frame))
+
+# snip off everything below the first three splits, for display only
+nc_top3 <- snip.rpart(nc_fit_tree$finalModel, toss = intersect(4:7, nc_nodes))
+
+fancyRpartPlot(nc_top3, sub = "")
+```
+
+```{r}
+# Build grid for random forest
+c(p = nc_p - 1, sqrt_p = round(sqrt(nc_p)), p_over_3 = round(nc_p / 3), p_over_2 = round(nc_p / 2))
+```
+
+```{r}
+set.seed(372)
+
+nc_fit_rf_reg <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "ranger",
+  trControl = ctrl,
+  tuneGrid = expand.grid(mtry = c(2, 4, 6, 9, 17),
+                         splitrule = "variance",
+                         min.node.size = c(5, 10)),
+  num.trees  = 500,
+  importance = "impurity"
+)
+
+nc_fit_rf_reg$bestTune
+```
+
+```{r}
+ggplot(nc_fit_rf_reg) + theme_minimal(base_size = 13)
+```
+
+```{r}
+gbm_grid <- expand.grid(
+  n.trees = seq(50, 1000, by = 50),
+  interaction.depth = c(1,3,5),
+  shrinkage = c(0.01, 0.1, 0.3),
+  n.minobsinnode = c(10,20 )
+)
+
+c(grid_rows = nrow(gbm_grid),
+  fits = nrow(unique(gbm_grid[, c("interaction.depth", "shrinkage")])) * 5)
+
+set.seed(372)
+
+nc_fit_gbm <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "gbm",
+  trControl = ctrl,
+  tuneGrid = gbm_grid,
+  verbose = FALSE
+)
+
+nc_fit_gbm$bestTune
+```
+
+```{r}
+ggplot(nc_fit_gbm) + theme_minimal(base_size = 12)
+```
+
+```{r}
+results <- resamples(list(
+  null = nc_fit_null,
+  tree = nc_fit_tree,
+  forest  = nc_fit_rf_reg,
+  boosting = nc_fit_gbm
+))
+
+summary(results)$statistics$Rsquared %>% 
+  round(3) 
+
+summary(results)$statistics$RMSE %>%
+  round(3)
+
+summary(results)$statistics$MAE %>% 
+  round(3)
+
+```
+
+```{r}
+round(postResample(pred = predict(nc_fit_rf_reg, newdata = test_nc), obs = test_nc$health_nor), 3)
+```
+
+```{r}
+imp_final <- varImp(nc_fit_rf_reg)
+
+ggplot(imp_final, top = 15) + theme_minimal(base_size = 13)
+```
+
+```{r}
+nc_fit_gbm [["resample"]]
+```
+
+```{r}
+folds$splits[[1]]
+```

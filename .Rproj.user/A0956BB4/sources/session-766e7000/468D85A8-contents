@@ -1,0 +1,364 @@
+---
+title: "final"
+format: pdf
+editor: visual
+---
+
+```{r, message = FALSE, warning = FALSE}
+# Import Libraries; not all used for final analysis
+
+library(naniar)  
+library(dplyr)   
+library(ggplot2)  
+library(rsample)  
+library(recipes) 
+library(caret)   
+library(rpart)   
+library(rattle)   
+library(ranger) 
+library(gbm)  
+library(sf)
+library(ggspatial)
+library(tidyverse)
+library(tigris)
+library(leaflet)
+library(tinytex)
+library(tidycensus)
+library(spatialsample)
+library(rmapshaper)
+library(knitr)
+```
+
+```{r, message = FALSE, warning = FALSE, results = FALSE}
+# Load in Data
+trees <- read_sf('/Users/eliarevalo/PLAN 372/Final Project/Data/nc_tes.shp')
+trees <- st_transform(trees, crs = 32119)
+
+counties <- counties(state = 'NC',
+                     cb = TRUE)
+counties <- st_transform(counties, crs = 32119)
+
+variables <- load_variables(year = 2024, dataset = 'acs5')
+
+census <- get_acs(geography = 'block group',
+                  variables = c(total_pop_acs5 = 'B01003_001',
+                                white_pop_acs5 = 'B02001_002',
+                                black_pop_acs5 = 'B02001_003',
+                                native_pop_acs5 = 'B02001_004',
+                                asian_pop_acs5 = 'B02001_005',
+                                hispanic_pop_acs5 ='B03002_012'),
+                  state = 'NC',
+                  year = 2024,
+                  output = 'wide'
+)
+```
+
+```{r, message = FALSE, warning = FALSE}
+# Create data set 
+north_carolina_cleaned <- trees %>% 
+  left_join(census %>%
+              select(GEOID, 
+                     total_pop_acs5E, 
+                     white_pop_acs5E, 
+                     black_pop_acs5E, 
+                     asian_pop_acs5E, 
+                     native_pop_acs5E, 
+                     hispanic_pop_acs5E), 
+            by = 'GEOID') %>% 
+  mutate(white_prop = white_pop_acs5E/total_pop_acs5E,
+         black_prop = black_pop_acs5E/total_pop_acs5E,
+         asian_prop = asian_pop_acs5E/total_pop_acs5E,
+         native_prop = native_pop_acs5E/total_pop_acs5E,
+         hispanic_prop = hispanic_pop_acs5E/total_pop_acs5E) %>% 
+  select(!c('GEOID','place','state','state_abbr','ua_name','ua_pop','congressio','cbg_pop','acs_pop','biome','cnpysource','priority_i','pctpoc','pctpocnorm','pctpovnorm','unemplnorm','depratnorm','lingnorm','temp_norm','tes','tesctyscor','rank','rankgrpsz','_bld1200','_veg1200','_bld1500','_veg1500','_bld1800','_veg1800','_tot1200','_tot1500','_tot1800','holc_grade','white_pop_acs5E','black_pop_acs5E','asian_pop_acs5E','hispanic_pop_acs5E','native_pop_acs5E'))
+
+# Change NA in EPA disadvantaged column to 'No'
+north_carolina_cleaned$ej_disadva[is.na(north_carolina_cleaned$ej_disadva)] <- 'No'
+
+# Change projection 
+north_carolina_cleaned <- st_transform(north_carolina_cleaned, crs = 32119)
+
+# Simplify multipolygon shape to optimize spatial cluster folds
+# Method was found by reading 'rmapshaper' package documentation
+simplified <- ms_simplify(north_carolina_cleaned,
+                          keep = 0.05,
+                          keep_shapes = TRUE)
+```
+
+```{r}
+# Visualize missing data across data set
+
+vis_miss(north_carolina_cleaned) +
+  theme(plot.margin = margin(t = 25, r = 40, l = 15), axis.text.x = element_text(size = 5), plot.title = element_text(vjust = 6)) +
+  ggtitle('Figure 1: Missing Data by Variable')
+```
+
+```{r}
+set.seed(372)
+
+# Create data set with no geometry for modeling 
+simple_north_carolina_cleaned <- st_drop_geometry(north_carolina_cleaned)
+
+split <- group_initial_split(simple_north_carolina_cleaned,
+                             group = 'county',
+                             prop = 0.7)
+# Training and testing data sets 
+train_nc <- training(split)
+test_nc <- testing(split)
+
+# Number of observations in each set
+c(train = nrow(train_nc), test = nrow(test_nc))
+```
+
+```{r, message = FALSE}
+# Create blueprint for modeling 
+nc_blueprint_tree <- recipe(health_nor ~ ., data = train_nc) %>%
+  update_role(county, new_role = "id") %>% 
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+
+nc_blueprint_tree
+```
+
+```{r}
+# Test model before on feature engineered data
+nc_baked_tree <- bake(prep(nc_blueprint_tree), new_data = NULL)
+
+# Number of predictors used in the model
+nc_p <- ncol(nc_baked_tree) - 1
+
+# Identify whether there is any missing data in the recipe; missingness would result in issues down the line
+c(nc_predictors = nc_p, nc_missing_left = sum(is.na(nc_baked_tree)))
+```
+
+```{r, warning = FALSE, message = FALSE}
+# Create validation set folds grouped by county
+set.seed(372)
+folds <- groupKFold(
+  train_nc$county,
+  k = 10
+  )
+
+# Create method for models to cross-validate data and how many folds to do 
+ctrl <- trainControl(
+  method = "cv",
+  number = 10,
+  index = folds
+)
+
+# Fit null model
+set.seed(372)
+
+nc_fit_null <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "null",
+  metric = 'RMSE',
+  trControl = ctrl
+)
+
+# Print null results for comparison
+nc_fit_null$results
+```
+
+```{r}
+set.seed(372)
+# Grid the model will iterate to find optimal complexity paramater
+grid = expand.grid(cp = seq(0.00005, 0.01, by = 0.0005))
+
+# Fit regression tree model 
+set.seed(372)
+nc_fit_tree <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "rpart",
+  trControl = ctrl,
+  tuneGrid = grid
+)
+# # Print best tuned complexity parameter
+nc_fit_tree$bestTune
+```
+
+```{r, warning = FALSE, message = FALSE}
+# Plot regression tree complexity parameter and associated cross-validated performance
+ggplot(nc_fit_tree) + 
+  theme_minimal(base_size = 13) +
+  ggtitle('Figure 2: Optimizing Complexity Parameter')
+  
+```
+
+```{r}
+# Plot regression tree model   
+fancyRpartPlot(nc_fit_tree$finalModel, sub = "", main = 'Figure 3: Regression Tree for Health Burden Index')
+```
+
+```{r}
+# Extract nodes from model
+nc_nodes <- as.numeric(rownames(nc_fit_tree$finalModel$frame))
+
+# Select top three decision splits
+nc_top3 <- snip.rpart(nc_fit_tree$finalModel, toss = intersect(4:7, nc_nodes))
+
+# Plot top three decision splits
+fancyRpartPlot(nc_top3, sub = "", main = 'Figure 4: Top Three Decision Splits for Health Burden Index')
+```
+
+```{r}
+# Determine number of variables to try at each node
+c(p = nc_p - 1, 
+  sqrt_p = round(sqrt(nc_p)), 
+  p_over_3 = round(nc_p / 3), 
+  p_over_2 = round(nc_p / 2))
+```
+
+```{r, warning = FALSE, message = FALSE}
+# Fit random forest model
+set.seed(372)
+
+nc_fit_rf_reg <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "ranger",
+  trControl = ctrl,
+  tuneGrid = expand.grid(mtry = c(2, 4, 7, 10, 19),
+                         splitrule = "variance",
+                         min.node.size = c(5, 10)),
+  num.trees  = 500,
+  importance = "impurity"
+)
+
+# Print best tuned hyperparameters
+nc_fit_rf_reg$bestTune 
+```
+
+```{r}
+# Plot cross-validated performance (RMSE) by tuning parameters
+ggplot(nc_fit_rf_reg) + 
+  theme_minimal(base_size = 13) +
+  ggtitle('Figure 5: Optimizing Random Forest Hyperparameters')
+```
+
+```{r, warning = FALSE, message = FALSE}
+# Create grid for gradient boosted regression tree hyperparamters
+gbm_grid <- expand.grid(
+  n.trees = seq(50, 500, by = 50),
+  interaction.depth = c(1,3,5),
+  shrinkage = c(0.01, 0.1),
+  n.minobsinnode = seq(10, 70, by = 10)
+)
+
+# Display how many trees are fit
+c(grid_rows = nrow(gbm_grid),
+  fits = nrow(unique(gbm_grid[, c("interaction.depth", "shrinkage")])) * 5)
+
+# Fit gradient boosted regression tree
+set.seed(372)
+
+nc_fit_gbm <- train(
+  nc_blueprint_tree,
+  data = train_nc,
+  method = "gbm",
+  trControl = ctrl,
+  tuneGrid = gbm_grid,
+  verbose = FALSE
+)
+
+# Print best tuned hyperparameters
+nc_fit_gbm$bestTune 
+```
+
+```{r, warning = FALSE, message = FALSE}
+# Visualize tunings for hyperparameters; I apologize for the incomprehensibility of the graph, I decided to include all tuning attempts into one grid and the plot becomes quite a bit confusing
+
+ggplot(nc_fit_gbm) + 
+  theme_minimal(base_size = 10) +
+  ggtitle('Figure 6:Optimizing Gradient Boosted Tree Hyperparameters')
+
+```
+
+```{r}
+# Compile performance metrics across all four models
+results <- resamples(list(
+  null = nc_fit_null,
+  tree = nc_fit_tree,
+  forest  = nc_fit_rf_reg,
+  boosting = nc_fit_gbm
+))
+
+```
+
+```{r}
+# Table for R-squared values (training performance)
+kable(summary(results)$statistics$Rsquared %>% 
+  round(3), caption = 'Figure 7: Training R-Squared Performance')
+```
+
+```{r}
+# Table for RMSE for models (training performance)
+kable(summary(results)$statistics$RMSE %>% 
+        round(3), caption = 'Figure 8: Training RMSE Performance')
+```
+
+```{r}
+# Table for MAE for models (training performance)
+kable(summary(results)$statistics$RMSE %>% 
+        round(3), caption = 'Figure 9: Training MAE Performance')
+```
+
+```{r}
+# Final model selected for test data and performance; while performance was similar across all models, random forest was chosen for reducing RMSE and having more stable mean and median R-squared values
+
+kable(round(postResample(pred = predict(nc_fit_rf_reg, 
+                                  newdata = test_nc), 
+                   obs = test_nc$health_nor), 3), caption ='Figure 10: Test Performance Metrics for Random Forest')
+```
+
+```{r}
+# Calculate variable importance; model was trained on impurity, so variables are ranked according to node purity (which factors split data the most)
+imp_final <- varImp(nc_fit_rf_reg)
+
+# Plot results
+ggplot(imp_final, top = 15) + 
+  theme_minimal(base_size = 13) +
+  ggtitle('Figure 11: Variable Importance by Impurity')
+```
+
+```{r, message = FALSE}
+# Create spatial clusters to address potential data leakage from spatial autocorrelation (not implemented in final model; likely did not work because of uneven distribution of block groups by county; also pairing census blocks that are not spatially proximal for some reason?)
+
+# Method was found by reading R Documentation for 'spatialsample' package
+
+set.seed(372)
+
+llocv_folds <- spatial_leave_location_out_cv(simplified,
+                                       group = 'county',
+                                       v = 10)
+```
+
+```{r, message = FALSE, warning = FALSE}
+# Plot spatial clusters grouped by county
+autoplot(llocv_folds) +
+  labs(title = 'Figure 12: Spatial Cluster Folds with Counties') +
+  geom_sf(data = counties, fill = NA) +
+theme_minimal()
+```
+
+```{r}
+# Create spatial clusters not grouped by county (not implemented; grouped sparse block groups and would likely impact model performance or cause error due to lack of data within folds) 
+
+# Method was found by reading R Documentation for 'spatialsample' package
+
+set.seed(372)
+
+cluster_folds <- spatial_clustering_cv(simplified,
+                                    v = 10)
+```
+
+```{r, message = FALSE, warning = FALSE}
+# Plot spatial folds grouped by county 
+autoplot(cluster_folds) +
+  labs(title = 'Figure 13: Spatial Cluster Folds with Counties') +
+  geom_sf(data = counties, fill = NA) +
+  theme_minimal()
+```
